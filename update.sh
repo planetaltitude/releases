@@ -30,10 +30,17 @@ die() { echo "update: $*" >&2; exit 1; }
 WORK="$(cd "$(dirname "$0")" && pwd)"
 cd "$WORK"
 command -v fdroid >/dev/null 2>&1 || die "fdroid not on PATH — pip install fdroidserver"
-# fdroid update needs apksigner (cryptic KeyError otherwise)
-if ! command -v apksigner >/dev/null 2>&1 && [ -z "${ANDROID_HOME:-}" ]; then
-  die "apksigner not found and ANDROID_HOME unset — fdroid update needs the Android SDK"
+# fdroidserver does its OWN apksigner discovery (into its config) and
+# crashes with KeyError: 'apksigner' at sign_jar when the caller's shell
+# has no ANDROID_HOME — EXPORT the resolved dir so fdroid's discovery
+# always succeeds (hit live in dnswhitelist: the v1 index signed, then
+# make_v2 died before entry.jar)
+sdk_dir="${ANDROID_HOME:-$HOME/android-sdk}"
+if ! command -v apksigner >/dev/null 2>&1 \
+   && ! ls "$sdk_dir"/build-tools/*/apksigner >/dev/null 2>&1; then
+  die "apksigner not found (PATH, \$ANDROID_HOME, $sdk_dir) — fdroid update needs the Android SDK"
 fi
+export ANDROID_HOME="$sdk_dir"
 
 # The repo index is signed by the YubiKey (keystore NONE + PKCS11).
 # ALWAYS prompt for the card PIN and never fall back to a default —
@@ -65,17 +72,6 @@ fi
 export OPENSC_DRIVER=openpgp
 export JDK_JAVA_OPTIONS='--add-exports jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED'
 
-# fdroidserver does its OWN apksigner discovery (into its config) and
-# crashes with KeyError: 'apksigner' at sign_jar when the caller's shell
-# has no ANDROID_HOME — EXPORT the resolved dir so fdroid's discovery
-# always succeeds (hit live in dnswhitelist: the v1 index signed, then
-# make_v2 died before entry.jar)
-sdk_dir="${ANDROID_HOME:-$HOME/android-sdk}"
-if ! command -v apksigner >/dev/null 2>&1 \
-   && ! ls "$sdk_dir"/build-tools/*/apksigner >/dev/null 2>&1; then
-  die "apksigner not found (PATH, \$ANDROID_HOME, $sdk_dir) — fdroid update needs the Android SDK"
-fi
-export ANDROID_HOME="$sdk_dir"
 # fdroid checks config.yml's mode and warns (it holds the keystore env
 # indirections): keep it 0600
 chmod 600 config.yml 2>/dev/null || true
