@@ -260,18 +260,86 @@ cd android && OPENSC_DRIVER=openpgp ./sign.sh   # expect the touch + the new cer
 The Android-sanctioned rotation: devices verify a new-key APK through a
 **lineage** certifying old→new, so they upgrade in place.
 
-- **Release N** (the transition): sign with the new key + lineage
-  (`apksigner rotate` builds it). Android records the new key the
-  moment a device installs N. `update.sh`'s gate carries BOTH
-  fingerprints this phase.
+- **Release N** (the transition): cut `lineage.bin` across both cards,
+  then sign the transition release with both signers + `--lineage`.
+  Android records the new key the moment a device installs N.
+  `update.sh`'s `LEGACY_SIGNER_FPS` carries the retired cert for
+  accumulated historical APKs in `repo/` while requiring the new cert
+  on the transition APK.
 - **Release N+1** (the drop): once every device has N installed
   (check the app's version screen — the fleet, not the calendar),
-  drop the lineage; the gate tightens to the new cert only.
+  drop `--lineage` (sign with the new card alone via `sign.sh`); once
+  historical APKs leave `repo/`, clear `LEGACY_SIGNER_FPS`.
 - Stranded devices = a skipped N → the next update is signature-refused
   (the uninstall/reinstall path). New installs never see the old key.
 - The lineage does NOT save the F-Droid clients — the index-key pin
   changes at rotation regardless (that's §5.3; a separate software key
   for the INDEX would decouple them, if rotation becomes routine).
+
+### Cutting `lineage.bin` across two OpenPGP cards (proven procedure)
+
+Both cards plugged in simultaneously. Several non-obvious flags are
+required (each earned live):
+
+1. **`OPENSC_DRIVER=openpgp` is mandatory** — without it OpenSC defaults
+   to PIV (`piv_II`), rejecting OpenPGP slot IDs (`CKR_TOKEN_NOT_RECOGNIZED`)
+   and hitting PIV PIN counters instead of OpenPGP PINs.
+2. **Discover the `CK_SLOT_ID` for each card's `(sig)` token**:
+   ```bash
+   gpgconf --kill scdaemon 2>/dev/null || true
+   OPENSC_DRIVER=openpgp pkcs11-tool --module /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --list-slots
+   ```
+   Look at the hex ID in parentheses for each card's `OpenPGP card (User PIN (sig))`
+   slot (e.g. `0x1` → `slot = 1`, `0x5` → `slot = 5`). Put them in
+   `opensc-old.cfg` (`name = old-signer`) and `opensc-new.cfg`
+   (`name = new-signer`) in this repo.
+3. **`--next-provider` + `--ks-provider-name` are mandatory** — `--provider-class`
+   and `--provider-arg` are global in `apksigner` (not per-signer). Without
+   `--next-provider`, the second provider overwrites the first and `rotate`
+   silently writes a duplicate-cert lineage! And putting global `--provider-*`
+   flags inside `--old-signer` kicks the parser out so `--ks-key-alias` fails.
+   Each `SunPKCS11` config registers as `SunPKCS11-<name>`.
+
+```bash
+gpgconf --kill scdaemon 2>/dev/null || true
+OPENSC_DRIVER=openpgp /home/ko/android-sdk/build-tools/35.0.0/apksigner \
+  -J-add-exports=jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED \
+  rotate \
+  --out lineage.bin \
+  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-old.cfg \
+  --next-provider \
+  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-new.cfg \
+  --old-signer --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-old-signer --ks-key-alias "SIG certificate" \
+  --new-signer --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-new-signer --ks-key-alias "SIG certificate"
+
+# Verify both signers (old -> new) appear cleanly:
+/home/ko/android-sdk/build-tools/35.0.0/apksigner lineage --print-certs --in lineage.bin
+```
+
+Expect **one touch on the old card** (which signs the rotation proof) and
+PIN prompts for both cards.
+
+### Signing the transition APK with `lineage.bin`
+
+Because `minSdk < 28` keeps v1/v2 signing enabled, `apksigner sign --lineage`
+requires **both** the oldest signer (for v1/v2) and the new signer (for v3+)
+delimited by `--next-signer` (with `--rotation-min-sdk-version 28` so
+Android 9–12 also use the rotated v3.0 block instead of only 13+ v3.1):
+
+```bash
+gpgconf --kill scdaemon 2>/dev/null || true
+OPENSC_DRIVER=openpgp /home/ko/android-sdk/build-tools/35.0.0/apksigner \
+  -J-add-exports=jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED \
+  sign --lineage lineage.bin --rotation-min-sdk-version 28 \
+  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-old.cfg \
+  --next-provider \
+  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-new.cfg \
+  --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-old-signer --ks-key-alias "SIG certificate" \
+  --next-signer \
+  --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-new-signer --ks-key-alias "SIG certificate" \
+  --out app-release-signed.apk \
+  app-release-unsigned.apk
+```
 
 ## §7 — what NOT to do
 

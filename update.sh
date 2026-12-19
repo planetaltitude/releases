@@ -123,8 +123,15 @@ done
 echo "[+] index gate OK — all apps present:$local_found"
 
 # --- gate 2: the index cert == every staged APK's signer cert -------------
+# During a key-rotation transition (lineage.bin), accumulated historical
+# APKs in repo/ carry the retired signer cert (osono -> tombo) while
+# v1.2.8+ APKs carry the new cert (+ lineage). Every cert on every APK
+# must belong to {index_fp} U LEGACY_SIGNER_FPS, and at least one APK
+# must carry index_fp directly. Drop the legacy hash once historical
+# APKs are retired or re-signed.
+LEGACY_SIGNER_FPS="D3D577956234588B6A68EEBE7370A3E09BEBD267666CFF0B43B33F763637FB2A"
 sdk_dir="${ANDROID_HOME:-$HOME/android-sdk}"
-apksigner_bin= apksigner_bin=$(command -v apksigner || ls "$sdk_dir"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+apksigner_bin=$(command -v apksigner || ls "$sdk_dir"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
 # the cert hex prints on the LINE AFTER "this key (SHA256):" — but that
 # line carries a log-timestamp prefix ("2026-12-13 15:48:14,025 INFO: D3
 # D5 …"), so take the LAST spaced-hex-pair run on the line (the cert)
@@ -132,12 +139,21 @@ apksigner_bin= apksigner_bin=$(command -v apksigner || ls "$sdk_dir"/build-tools
 # silently when the pattern is missing (the [ -n ] guard then dies loudly)
 index_fp=$(grep -A1 "this key (SHA256):" <<<"$upd_out" | tail -1 | grep -oE "([0-9A-F]{2} )+[0-9A-F]{2}" | tail -1 | tr -d '[:space:]') || index_fp=""
 [ -n "$index_fp" ] || die "fdroid update did not report the index signing cert — cannot verify the trust chain"
+saw_index_fp=0
 for apk in repo/*-release.apk; do
-  signer_fp=$("$apksigner_bin" verify --print-certs "$apk" 2>/dev/null | grep -oE "SHA-256 digest: [0-9a-f]+" | head -1 | grep -oE "[0-9a-f]+$") || signer_fp=""
-  [ "${index_fp^^}" = "${signer_fp^^}" ] \
-    || die "$(basename "$apk") signer cert (${signer_fp:-none}) != index signing cert (${index_fp:-none}) — F-Droid installs would not be upgradeable from the GitHub releases; aborting"
+  signer_fps=$("$apksigner_bin" verify --print-certs "$apk" 2>/dev/null | grep -oE "SHA-256 digest: [0-9a-f]+" | grep -oE "[0-9a-f]+$") || signer_fps=""
+  [ -n "$signer_fps" ] || die "$(basename "$apk") has no verifiable APK signature — aborting"
+  while IFS= read -r fp; do
+    [ -n "$fp" ] || continue
+    if [ "${fp^^}" = "${index_fp^^}" ]; then
+      saw_index_fp=1
+    elif ! grep -qiw "$fp" <<<"$LEGACY_SIGNER_FPS"; then
+      die "$(basename "$apk") signer cert ($fp) != index signing cert (${index_fp}) and not in LEGACY_SIGNER_FPS — aborting"
+    fi
+  done <<<"$signer_fps"
 done
-echo "[+] trust chain OK: the index and every staged APK signed by the same key (${index_fp:0:16}…)"
+[ "$saw_index_fp" = 1 ] || die "no staged APK carries the index signing cert ($index_fp) — aborting"
+echo "[+] trust chain OK: index (${index_fp:0:16}…) matches staged APK(s) (+ allowed lineage legacy certs)"
 repo_url=$(grep -oE '^repo_url: *"?[^" ]+' config.yml | head -1 | cut -d' ' -f2 | tr -d '"')
 echo "[+] F-Droid repo built + index signed"
 echo "    repo URL: ${repo_url:-https://planetaltitude.github.io/releases/fdroid/repo}"
