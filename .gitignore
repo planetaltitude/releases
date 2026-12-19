@@ -1,0 +1,9 @@
+__pycache__/
+# machine-local fdroidserver state (the index keystore is the YubiKey;
+# repo/ is the generated index + the accumulated APKs, gh-pages/ the
+# deploy clone)
+repo/
+tmp/
+gh-pages/
+icon.png
+update.log
