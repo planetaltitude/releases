@@ -108,6 +108,12 @@ fi
 upd_out=$(cat update.log)
 rm -f update.log
 
+# --- gate 0: fdroid update must not silently skip any APK ----------------
+if grep -qE "Skipping '.*\.apk' with invalid signature" <<<"$upd_out"; then
+  grep -E "ERROR: APK signatures|Skipping '.*\.apk'" <<<"$upd_out" >&2
+  die "fdroid update skipped one or more APKs (e.g. mixed v2/v3 certs) — aborting"
+fi
+
 # --- gate 1: every app in metadata/ must be in the generated index --------
 local_found=""
 for yml in metadata/*.yml; do

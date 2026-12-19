@@ -26,26 +26,24 @@ Used **once** for the transition build so existing devices (signed by
 `osono`, `d3d5 7795…`) upgrade in place to `tombo` (`d273 3ce2…`) via
 Android APK Signature Scheme v3 (`lineage.bin`).
 
-1. **Both cards plugged in** (`osono` on `slot = 5` in `opensc-old.cfg`,
-   `tombo` on `slot = 1` in `opensc-new.cfg` — verify with
-   `OPENSC_DRIVER=openpgp pkcs11-tool --module /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --list-slots`).
+1. **Only `tombo` needs to be plugged in** (`slot = 1` in `opensc.cfg` —
+   `osono` was only needed once to cut `lineage.bin`).
 2. **Build + tag `1.2.9`** (bumps `gitCount`/`gitName` in gradle, tags
    `v1.2.9` at HEAD, builds unsigned APK + stages debug APK):
    ```bash
    cd ~/3p/2/dnswhitelist-fdroid
    scripts/release.sh build 1.2.9
    ```
-3. **Sign `1.2.9` with `lineage.bin`** (v1/v2 signed by `osono`, v3+
-   signed by `tombo` with `--rotation-min-sdk-version 28`; prompts:
-   `osono` User PIN -> touch `osono` -> `tombo` User PIN -> touch `tombo`):
+3. **Sign `1.2.9` with `lineage.bin`** (v3-only with `--rotation-min-sdk-version 28`
+   using `tombo` alone — `fdroidserver` rejects APKs where v2 and v3
+   carry different certs; prompts: `tombo` User PIN -> touch `tombo`):
    ```bash
    cd android/v2
    SIGN_LINEAGE=~/3p/releases/lineage.bin ./sign.sh
    cd ../..
    ```
    Verify `Signers`: `apksigner verify --print-certs -v android/v2/app-release-signed.apk`
-   must show both `CN=Android Signer` (`d3d57795…`) and
-   `CN=Planet Altitude Android Signer` (`d2733ce2…`) under v3.
+   must show `Verified using v3 scheme: true` and `CN=Planet Altitude Android Signer` (`d2733ce2…`).
 4. **Restage, GPG-sign, verify, publish to GitHub**:
    ```bash
    scripts/release.sh build 1.2.9            # restages the lineage-signed APK

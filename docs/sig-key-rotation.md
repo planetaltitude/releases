@@ -321,76 +321,26 @@ PIN prompts for both cards.
 
 ### Signing the transition APK with `lineage.bin`
 
-Because `minSdk < 28` keeps v1/v2 signing enabled, `apksigner sign --lineage`
-requires **both** the oldest signer (for v1/v2) and the new signer (for v3+)
-delimited by `--next-signer` (with `--rotation-min-sdk-version 28` so
-Android 9–12 also use the rotated v3.0 block instead of only 13+ v3.1):
+`fdroidserver` rejects any APK where `v2` and `v3` carry different
+certificates (`APK signatures have different certificates`). Therefore,
+for F-Droid distribution during a rotation transition, disable v1/v2
+and sign **v3-only** with `--rotation-min-sdk-version 28` (covers all
+Android 9+ devices, which is already the minimum API for v3 key
+rotation).
+
+Bonus: because v1/v2 are disabled, **only the new card (`tombo`) is
+needed** at sign time (the old card is only needed once, to cut
+`lineage.bin`):
 
 ```bash
 gpgconf --kill scdaemon 2>/dev/null || true
 OPENSC_DRIVER=openpgp /home/ko/android-sdk/build-tools/35.0.0/apksigner \
   -J-add-exports=jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED \
-  sign --lineage lineage.bin --rotation-min-sdk-version 28 \
-  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-old.cfg \
-  --next-provider \
-  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc-new.cfg \
-  --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-old-signer --ks-key-alias "SIG certificate" \
-  --next-signer \
-  --ks NONE --ks-type PKCS11 --ks-provider-name SunPKCS11-new-signer --ks-key-alias "SIG certificate" \
+  sign --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true \
+  --lineage lineage.bin --rotation-min-sdk-version 28 \
+  --ks NONE --ks-type PKCS11 \
+  --ks-key-alias "SIG certificate" \
+  --provider-class sun.security.pkcs11.SunPKCS11 --provider-arg opensc.cfg \
   --out app-release-signed.apk \
   app-release-unsigned.apk
-```
-
-## §7 — what NOT to do
-
-- Don't reuse the old `cert.der` with a new key — the cert's public key
-  must BE the new slot's key, or the keystore entry signs with a key
-  that doesn't match the cert (apksigner refuses; and if it didn't,
-  every verifier would).
-- Don't rotate the DEC slot casually — the vault's decrypt lives there;
-  a lost card with no off-card backup and no other recipient is a lost
-  vault.
-- Don't skip the rehearsal card — §3 is an experiment until pinned.
-
-## §8 — the simplified pasteable script (the whole ceremony, end to end)
-
-The §1–§4 sequence as one paste, for the machine that has already been
-through `card-env-bootstrap.sh`'s sections 1–4. Fill the placeholders;
-run on the AIRGAPPED machine; expect the touches/PINs where the card is
-exercised.
-
-```bash
-#!/usr/bin/env bash
-# the SIG-key ceremony, end to end (AIRGAPPED machine; docs/sig-key-rotation.md)
-set -euo pipefail
-SIG_FPR=<to-be-read>                                   # printed after generation
-
-gpg --full-generate-key --expert                       # the master (cert-only) +
-gpg --expert --edit-key "$SIG_FPR"                     #   addkey: the ECC subkeys —
-#   addkey → NIST P-384 → sign                         #   the SIG slot's flavor
-#   addkey → NIST P-521 → encrypt                      #   (gpgsm's ceiling; see §2)
-#   addkey → NIST P-521 → authenticate
-#   save
-gpg --card-edit                                        # the target card's
-#   admin → key-attr → the slots' attrs per the above  #   attributes FIRST
-#   quit
-gpg --export-secret-keys > full-key.backup.raw         # the one plaintext moment
-gpg --edit-key "$SIG_FPR"                              # the keytocard dance, one
-#   key <subkey-fpr> / keytocard / key <fpr> ...       #   subkey at a time
-#   save
-gpg --encrypt --recipient "$SIG_FPR" --output full-key.backup.gpg full-key.backup.raw
-shred -u full-key.backup.raw
-gpg --delete-secret-keys "$SIG_FPR"                    # no plaintext survives
-
-# the cert: gpgsm learns the card, then the interactive menu flow —
-# the cert lands ON the card automatically (§2):
-gpgsm --learn-card
-gpgsm --gen-key -o /tmp/gpgsm-cert.pem
-#   3 (existing key from card) → the SIG slot's key → the sign usage →
-#   the subject (CN=Planet Altitude Android Signer) → the email → y → y
-gpgsm --export -o /tmp/gpgsm-cert.der "Planet Altitude"
-openssl x509 -inform DER -in /tmp/gpgsm-cert.der -noout -subject -fingerprint -sha256
-
-# the consumers checklist (§5): the README's fingerprint, the F-Droid
-# clients' re-add, the commit-signer re-enrollments, the release flow.
 ```
